@@ -1,0 +1,431 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "thoughts_case_schema",
+  "title": "ThoughtKernelCase",
+  "description": "AscendC 算子优化经验记录的核心数据结构，用于积累 SFT 训练语料和进化优化算法数据。每条 Case 代表一次优化步骤中应用某个经验（thought）所产生的效果记录。",
+  "type": "object",
+
+  "required": ["schema_version", "case_id", "kernel", "thought", "scene", "effect", "chain", "runtime"],
+
+  "properties": {
+
+    "schema_version": {
+      "type": "string",
+      "description": "Schema 版本号，语义化版本格式（semver）。用于区分不同版本的数据结构，便于向后兼容处理。",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "examples": ["0.2.0"]
+    },
+
+    "case_id": {
+      "type": "string",
+      "description": "Case 的唯一标识符。命名规范：case_{op_name}_{session_id}_{step_index}",
+      "pattern": "^case_[A-Za-z0-9]+_sess_[0-9]{8}_[0-9a-zA-Z]+_[0-9]+$",
+      "examples": ["case_LeakyReLU_sess_20260305_01_1"]
+    },
+
+    "kernel": {
+      "type": "object",
+      "description": "目标算子（内核）的基本属性",
+      "required": ["name", "category", "compute_type"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "算子规范名称，与 code_diff_learning 的 kernel_name 保持一致（不包含 Custom/Impl 等后缀）",
+          "examples": ["LayerNorm", "LeakyReLU", "Softmax"]
+        },
+        "category": {
+          "type": "string",
+          "description": "算子功能大类",
+          "enum": ["activation", "normalization", "matmul", "conv", "elementwise", "reduction", "attention", "other"],
+          "examples": ["activation"]
+        },
+        "compute_type": {
+          "type": "string",
+          "description": "算子主要瓶颈类型，来自 profiling-analysis 分析结果",
+          "enum": ["memory_bound", "compute_bound", "pipeline_bound", "cube_underutil", "unknown"],
+          "examples": ["memory_bound"]
+        },
+        "path": {
+          "type": "string",
+          "description": "（可选）算子当前版本 DSL/实现文件的相对路径，用作溯源 URI，指向本 Case 记录时刻的实现文件",
+          "examples": ["output/LeakyReLU/leaky_relu_opt_core_partitioning.py"]
+        }
+      }
+    },
+
+    "thought": {
+      "type": "object",
+      "description": "本步骤应用的优化经验（想法）。description 描述做了什么（what），reason 解释为什么这样做（why）",
+      "required": ["id", "title", "description", "reason", "opt_layer", "target_bottleneck", "apply_scenario", "apply_stage"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "经验的唯一标识符，与 human_knowledges/ 目录中的经验文件名保持一致。基线步骤使用固定值 baseline",
+          "examples": ["reuse_ub", "tiling_each_row", "leaky_core_partitioning", "baseline"]
+        },
+        "title": {
+          "type": "string",
+          "description": "经验的中文简短标题，便于人类阅读",
+          "examples": ["LeakyReLU 核心分核优化", "复用 UB 缓冲区", "基线测量"]
+        },
+        "description": {
+          "type": "string",
+          "description": "经验做了什么（what）：描述该优化思路的具体操作内容。可复用 human_knowledges 中对应文档的描述",
+          "minLength": 5,
+          "examples": ["使用全部 40 个核，并尽可能均匀地在各核间分配数据。"]
+        },
+        "reason": {
+          "type": "string",
+          "description": "为什么这样做（why）：解释选择该经验的动机和原理，包括当前瓶颈分析和预期改善机制。是 SFT 语料中最有价值的推理链字段",
+          "minLength": 5,
+          "examples": ["原始实现仅使用 16 个核，存在大量核空闲，并行度不足是 pipeline_bound 的主因。扩展到 40 核并用余数均分策略，可消除核间负载不均，减少长尾等待。"]
+        },
+        "opt_layer": {
+          "type": "string",
+          "description": "该经验主要作用的优化层级（避免与神经网络 layer 混淆，使用 opt_layer 前缀）",
+          "enum": ["core_partition", "tiling", "pipeline", "instruction", "none"],
+          "examples": ["core_partition"]
+        },
+        "related_opt_layers": {
+          "type": "array",
+          "description": "（可选）与主优化层级有关联或需配合调整的其他层级",
+          "items": {
+            "type": "string",
+            "enum": ["core_partition", "tiling", "pipeline", "instruction", "none"]
+          },
+          "examples": [["tiling"], ["pipeline", "tiling"]]
+        },
+        "target_bottleneck": {
+          "type": "string",
+          "description": "该经验主要针对的性能瓶颈，对应 profiling-analysis 中识别的瓶颈类型",
+          "examples": ["UB_pressure", "GM_bandwidth", "pipeline_bubble", "core_underutil", "unknown"]
+        },
+        "apply_scenario": {
+          "type": "string",
+          "description": "该经验适用的优化目标场景",
+          "enum": ["performance", "precision", "generalization"],
+          "examples": ["performance"]
+        },
+        "apply_stage": {
+          "type": "string",
+          "description": "该经验适用的开发阶段",
+          "enum": ["development", "optimization", "debug"],
+          "examples": ["optimization"]
+        }
+      }
+    },
+
+    "scene": {
+      "type": "object",
+      "description": "优化所面对的问题与数据场景特征",
+      "required": ["shape_signature", "dtype"],
+      "properties": {
+        "shape_signature": {
+          "type": "string",
+          "description": "归一化后的张量形状摘要，用于场景聚类和索引检索",
+          "examples": ["N=1048576", "B*L*H=4096*4096", "B*H*W*C=1*224*224*3"]
+        },
+        "dtype": {
+          "type": "string",
+          "description": "张量数据类型",
+          "enum": ["float16", "float32", "bfloat16", "int8", "int32"],
+          "examples": ["float32"]
+        },
+        "data_tags": {
+          "type": "array",
+          "description": "描述数据特征的标签列表，用于场景相似度计算",
+          "items": {
+            "type": "string",
+            "enum": [
+              "large_tensor", "small_tensor", "medium_tensor",
+              "contiguous", "non_contiguous",
+              "broadcast", "sparse",
+              "batch", "single_sample"
+            ]
+          },
+          "examples": [["large_tensor", "contiguous"]]
+        },
+        "task_tags": {
+          "type": "array",
+          "description": "使用场景标签",
+          "items": {
+            "type": "string",
+            "enum": ["training", "inference", "finetuning"]
+          },
+          "examples": [["inference"]]
+        }
+      }
+    },
+
+    "effect": {
+      "type": "object",
+      "description": "本步骤单独带来的优化效果（边际提升），相对于上一步或基线。baseline_ref 已移至 chain 字段统一管理链路引用",
+      "required": ["label", "confidence", "thought_match", "step_improvement"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "效果评级。与 profiling-analysis 的 Idea Effectiveness 字段对齐：effective(>5%)、partial(1-5%)、ineffective(<1%)、negative(劣化)",
+          "enum": ["effective", "partial", "ineffective", "negative"],
+          "examples": ["effective"]
+        },
+        "confidence": {
+          "type": "number",
+          "description": "效果评估的置信度（0~1），来自 profiling-analysis 的 Confidence Assessment 数值化结果",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "examples": [0.9, 0.6, 0.3]
+        },
+        "thought_match": {
+          "type": "string",
+          "description": "本次代码变更与 thought 的匹配程度：high 表示变更精确实现了该 thought 的意图；medium 表示部分实现；low 表示关联较弱。由 code-diff-learning 输出",
+          "enum": ["high", "medium", "low"],
+          "examples": ["high"]
+        },
+        "step_improvement": {
+          "type": "number",
+          "description": "单步性能提升倍数，计算方式：before_task_duration / after_task_duration。大于 1.0 表示提升，小于 1.0 表示劣化，基线步固定为 1.0",
+          "minimum": 0.01,
+          "examples": [1.25, 1.11, 1.0]
+        },
+        "metric_changes": {
+          "type": "object",
+          "description": "（可选）关键指标前后变化的数值记录，可按需自由扩展。",
+          "properties": {
+            "task_duration_us": {
+              "type": "object",
+              "description": "硬件计数器时延（微秒），作为主要决策指标，对应 profiling.task_duration_us",
+              "required": ["before", "after"],
+              "properties": {
+                "before": { "type": "number", "minimum": 0 },
+                "after": { "type": "number", "minimum": 0 }
+              }
+            },
+            "e2e_time_ms": {
+              "type": "object",
+              "description": "端到端执行时延（毫秒），仅作参考，对应 timing.custom_median_ms",
+              "properties": {
+                "before": { "type": "number", "minimum": 0 },
+                "after": { "type": "number", "minimum": 0 }
+              }
+            },
+            "other_metrics": {
+              "type": "object",
+              "description": "其他可选补充指标，可自由定义 JSON 对象。常见键：core_usage、ub_buffers、ub_usage_ratio",
+              "additionalProperties": {
+                "type": "object",
+                "properties": {
+                  "before": {},
+                  "after": {}
+                }
+              },
+              "examples": [
+                { "core_usage": { "before": 16, "after": 40 } },
+                { "ub_buffers": { "before": 5, "after": 3 } }
+              ]
+            }
+          }
+        }
+      }
+    },
+
+    "chain": {
+      "type": "object",
+      "description": "本 Case 在当前优化会话中的链式位置信息，用于离线重建经验图（chain graph）。prev_case_id 替代原 effect.baseline_ref，统一管理链路引用",
+      "required": ["session_id", "step_index", "prev_thought_id"],
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "description": "本次优化会话的唯一ID，命名规范：sess_{op_name}_{YYYYMMDD}_{序号}",
+          "pattern": "^sess_[A-Za-z0-9]+_[0-9]{8}_[0-9a-zA-Z]+$",
+          "examples": ["sess_LeakyReLU_20260305_01"]
+        },
+        "step_index": {
+          "type": "integer",
+          "description": "在本次会话中的步骤编号，0=基线，1,2,...=各优化步骤",
+          "minimum": 0,
+          "examples": [0, 1, 2]
+        },
+        "prev_thought_id": {
+          "type": "string",
+          "description": "上一步应用的 thought.id，基线步骤固定为 baseline",
+          "examples": ["baseline", "leaky_core_partitioning"]
+        },
+        "prev_case_id": {
+          "type": ["string", "null"],
+          "description": "上一步 Case 的 case_id，用于构建链路引用。基线步骤（step_index=0）为 null",
+          "examples": ["case_LeakyReLU_sess_20260305_01_0", null]
+        },
+        "full_sequence_hint": {
+          "type": "array",
+          "description": "（可选）本会话截至当前步骤的完整 thought 序列，方便阅读和 SFT 使用",
+          "items": { "type": "string" },
+          "examples": [["baseline", "leaky_core_partitioning", "leaky_ub_tiling"]]
+        }
+      }
+    },
+
+    "runtime": {
+      "type": "object",
+      "description": "本条 Case 的运行环境与实验来源信息",
+      "required": ["device", "agent", "iteration", "dsl_before", "dsl_after", "profiling_path", "created_at"],
+      "properties": {
+        "device": {
+          "type": "string",
+          "description": "执行硬件型号",
+          "examples": ["Ascend910B", "Ascend910A"]
+        },
+        "agent": {
+          "type": "string",
+          "description": "生成本 Case 的 Agent 名称",
+          "enum": [
+            "kope_profiling_with_summary",
+            "kope_profiling",
+            "kope_remote",
+            "kope",
+            "manual"
+          ],
+          "examples": ["kope_profiling_with_summary"]
+        },
+        "iteration": {
+          "type": "integer",
+          "description": "对应 kope 流水线中的迭代编号（iter_num），基线为 0",
+          "minimum": 0,
+          "examples": [0, 1, 2]
+        },
+        "dsl_before": {
+          "type": "string",
+          "description": "本步骤优化之前的 best_dsl 文件路径",
+          "examples": ["output/LeakyReLU/leaky_relu_dsl_baseline.py"]
+        },
+        "dsl_after": {
+          "type": "string",
+          "description": "本步骤优化/采纳后的 DSL 文件路径",
+          "examples": ["output/LeakyReLU/leaky_relu_opt_core_partitioning.py"]
+        },
+        "profiling_path": {
+          "type": "string",
+          "description": "本步骤对应的 profiling JSON 数据文件路径（profiling_round_{n}.json）",
+          "examples": ["output/LeakyReLU/profiling_round_1.json"]
+        },
+        "created_at": {
+          "type": "string",
+          "description": "Case 写入时间，ISO 8601 格式",
+          "format": "date-time",
+          "examples": ["2026-03-05T10:05:00Z"]
+        }
+      }
+    }
+  },
+
+  "examples": [
+    {
+      "schema_version": "0.2.0",
+      "case_id": "case_LeakyReLU_sess_20260305_01_0",
+      "kernel": {
+        "name": "LeakyReLU",
+        "category": "activation",
+        "compute_type": "memory_bound",
+        "path": "output/LeakyReLU/leaky_relu_dsl_baseline.py"
+      },
+      "thought": {
+        "id": "baseline",
+        "title": "基线测量",
+        "description": "仅对算子进行基线 profiling，未应用任何优化经验。",
+        "reason": "建立性能基准以供后续各优化步骤的边际效果比较。",
+        "opt_layer": "none",
+        "target_bottleneck": "unknown",
+        "apply_scenario": "performance",
+        "apply_stage": "optimization"
+      },
+      "scene": {
+        "shape_signature": "N=1048576",
+        "dtype": "float32",
+        "data_tags": ["large_tensor", "contiguous"],
+        "task_tags": ["inference"]
+      },
+      "effect": {
+        "label": "effective",
+        "confidence": 1.0,
+        "thought_match": "high",
+        "step_improvement": 1.0,
+        "metric_changes": {
+          "task_duration_us": { "before": 100.0, "after": 100.0 },
+          "e2e_time_ms": { "before": 0.15, "after": 0.15 },
+          "other_metrics": {}
+        }
+      },
+      "chain": {
+        "session_id": "sess_LeakyReLU_20260305_01",
+        "step_index": 0,
+        "prev_thought_id": "baseline",
+        "prev_case_id": null,
+        "full_sequence_hint": ["baseline"]
+      },
+      "runtime": {
+        "device": "Ascend910B",
+        "agent": "kope_profiling_with_summary",
+        "iteration": 0,
+        "dsl_before": "output/LeakyReLU/leaky_relu_dsl_baseline.py",
+        "dsl_after": "output/LeakyReLU/leaky_relu_dsl_baseline.py",
+        "profiling_path": "output/LeakyReLU/profiling_round_0.json",
+        "created_at": "2026-03-05T10:00:00Z"
+      }
+    },
+    {
+      "schema_version": "0.2.0",
+      "case_id": "case_LeakyReLU_sess_20260305_01_1",
+      "kernel": {
+        "name": "LeakyReLU",
+        "category": "activation",
+        "compute_type": "memory_bound",
+        "path": "output/LeakyReLU/leaky_relu_opt_core_partitioning.py"
+      },
+      "thought": {
+        "id": "leaky_core_partitioning",
+        "title": "LeakyReLU 核心分核优化",
+        "description": "使用全部 40 个核，并尽可能均匀地在各核间分配数据。",
+        "reason": "原始实现仅使用 16 个核，存在大量核空闲，并行度不足是 pipeline_bound 的主因。扩展到 40 核并用余数均分策略，可消除核间负载不均，减少长尾等待。",
+        "opt_layer": "core_partition",
+        "related_opt_layers": ["tiling"],
+        "target_bottleneck": "pipeline_bound",
+        "apply_scenario": "performance",
+        "apply_stage": "optimization"
+      },
+      "scene": {
+        "shape_signature": "N=1048576",
+        "dtype": "float32",
+        "data_tags": ["large_tensor", "contiguous"],
+        "task_tags": ["inference"]
+      },
+      "effect": {
+        "label": "effective",
+        "confidence": 0.9,
+        "thought_match": "high",
+        "step_improvement": 1.25,
+        "metric_changes": {
+          "task_duration_us": { "before": 100.0, "after": 80.0 },
+          "e2e_time_ms": { "before": 0.15, "after": 0.12 },
+          "other_metrics": {
+            "core_usage": { "before": 16, "after": 40 }
+          }
+        }
+      },
+      "chain": {
+        "session_id": "sess_LeakyReLU_20260305_01",
+        "step_index": 1,
+        "prev_thought_id": "baseline",
+        "prev_case_id": "case_LeakyReLU_sess_20260305_01_0",
+        "full_sequence_hint": ["baseline", "leaky_core_partitioning"]
+      },
+      "runtime": {
+        "device": "Ascend910B",
+        "agent": "kope_profiling_with_summary",
+        "iteration": 1,
+        "dsl_before": "output/LeakyReLU/leaky_relu_dsl_baseline.py",
+        "dsl_after": "output/LeakyReLU/leaky_relu_opt_core_partitioning.py",
+        "profiling_path": "output/LeakyReLU/profiling_round_1.json",
+        "created_at": "2026-03-05T10:05:00Z"
+      }
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+[project]
+name = "kope-mem"
+version = "0.1.0"
+description = "AscendC 算子优化记忆框架 — 基于 ReMe 的双轨记忆管理 CLI"
+requires-python = ">=3.13"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Kope-Mem contributors" }]
+keywords = ["ascendc", "operator-optimization", "memory", "cli"]
+
+dependencies = [
+    "cyclopts>=3.0",
+    "watchdog>=6.0",
+    "jsonschema>=4.0",
+]
+
+[project.optional-dependencies]
+reme = ["reme-ai>=0.3.1"]
+
+[project.scripts]
+kope-mem = "skills.opt_memory.cli:app"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["skills*", "agents*"]
+exclude = ["opt_memory*", "tests*"]
